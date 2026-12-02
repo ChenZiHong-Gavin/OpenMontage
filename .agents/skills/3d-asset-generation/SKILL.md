@@ -1,6 +1,6 @@
 ---
 name: 3d-asset-generation
-description: Generate, reconstruct, inspect, and route production 3D assets for OpenMontage worlds using Atlas Cloud, fal.ai, licensed catalogs, and Blender.
+description: Generate, reconstruct, inspect, and route production 3D assets for OpenMontage worlds using Atlas Cloud, fal.ai, Meshy, licensed catalogs, and Blender.
 ---
 
 # 3D Asset Generation
@@ -17,6 +17,7 @@ this skill owns how unique and repeated meshes enter the world with provenance.
 | Unique object described in words | `atlas_3d` | `tripo-h3.1/text-to-3d` | Direct textured/PBR GLB with seeds and face limit |
 | Object matching a concept image | `fal_3d` | Hunyuan 3D v3.1 Rapid image-to-3D | Better silhouette/style conditioning from one image |
 | Several objects extracted from one regional composition | `fal_3d` | SAM 3D Objects | Individual and combined GLBs plus placement metadata |
+| Unique object from words, one concept image, or two to four views of it | `meshy_3d` | Meshy `latest` (7.1), `meshy-6`, `meshy-6-lite` | One key covers all three inputs; quad topology and a face-count target; a low-cost draft tier |
 | Terrain, composition, lighting, camera, final frames | `blender_world` | Blender 4.5 LTS / Eevee Next | Scene-level control; generated-asset APIs are not world renderers |
 
 Never ask a text-to-3D model to generate a whole cinematic world in one mesh.
@@ -33,8 +34,27 @@ a batch. As of 2026-08-13:
   textures; detailed geometry adds $0.22; quad mesh adds $0.055.
 - fal Hunyuan 3D v3.1 Rapid: $0.225 per generation; PBR adds $0.15.
 - fal SAM 3D Objects: $0.02 per reconstruction.
+- Meshy (checked 2026-12-02; billed in prepaid credits, quoted here at $0.02
+  per credit): `latest`/`meshy-7.1` and `meshy-6` cost 20 credits ($0.40)
+  untextured and 30 ($0.60) textured; `meshy-6-lite` costs 5 ($0.10) and 15
+  ($0.30). PBR maps do not change the price.
 
 Pricing changes. Confirm the provider page before quoting or running a batch.
+
+### Meshy specifics
+
+- `text_to_3d` creates two billed Meshy tasks: a mesh task, then a texture task.
+  Pass `texture: false` to stop after the mesh and pay for the mesh only.
+- `image_to_3d` takes exactly one image; `multi_image_to_3d` takes two to four
+  views of the same object, front view first. Neither takes `prompt`; use
+  `texture_prompt` to steer the texture.
+- Sample with `ai_model: "meshy-6-lite"`, then generate the approved asset with
+  `latest`. Say which model each call uses; the price differs by four times.
+- There is no seed. An approved mesh cannot be regenerated identically, so keep
+  the GLB and its provenance file.
+- When a run fails or times out, the error lists the Meshy task ids already
+  created. Report them to the user and do not call the tool again for the same
+  asset until they have checked the Meshy dashboard.
 
 ## Asset prompt contract
 

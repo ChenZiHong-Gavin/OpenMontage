@@ -169,7 +169,7 @@ Module counts per package as of 2026-10-25 (private helpers and `__init__.py` ex
 | `tools/capture/` | 3 | `screen_recorder`, `cap_recorder`, `screen_capture_selector` |
 | `tools/character/` | 1 | `character_animation` — specs, SVG rig plans, pose libraries, action timelines, QA |
 | `tools/enhancement/` | 6 | `upscale`, `bg_remove`, `face_enhance`, `face_restore`, `eye_enhance`, `color_grade` |
-| `tools/graphics/` | 38 | 29 image generation providers + `image_selector`, 3D (`threejs_world`, `threejs_asset_catalog`, `blender_world`, `atlas_3d`, `fal_3d`), `diagram_gen`, `code_snippet`, `math_animate` |
+| `tools/graphics/` | 38 | 29 image generation providers + `image_selector`, 3D (`threejs_world`, `threejs_asset_catalog`, `blender_world`, `atlas_3d`, `fal_3d`, `meshy_3d`), `diagram_gen`, `code_snippet`, `math_animate` |
 | `tools/publishers/` | 1 | `export_bundle` |
 | `tools/subtitle/` | 1 | `subtitle_gen` |
 | `tools/video/` | 50 + 17 stock sources | 33 video generation providers + `video_selector`, `video_compose` (routes to Remotion / HyperFrames / FFmpeg), `hyperframes_compose`, `video_stitch`, `video_trimmer`, clip retrieval and corpus tools, `silence_cutter`, `auto_reframe`, `stock_sources/` (Pexels, Pixabay, Archive.org, NASA, Wikimedia, Unsplash and more) |

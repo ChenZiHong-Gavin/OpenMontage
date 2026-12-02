@@ -118,6 +118,9 @@ FAL_KEY=                     # FLUX, Recraft, Kling, Veo, MiniMax video
 MINIMAX_API_KEY=             # MiniMax first-party image + MiniMax H3 video generation
 ATLASCLOUD_API_KEY=          # Atlas Cloud image/video gateway
 
+# 3D ASSETS
+MESHY_API_KEY=               # Meshy text/image/multi-image-to-3D GLB assets (prepaid credits)
+
 # KLING OFFICIAL DIRECT API
 KLING_API_KEY=               # Official Kling video, image, TTS, avatar, lip sync
 KLING_API_BASE_URL=          # Optional; default https://api-singapore.klingai.com
@@ -544,6 +547,51 @@ OpenMontage's default budget policy asks for approval above $0.50 per action,
 so 4k runs of 7 seconds or more will prompt the user.
 
 > **Free tier:** None guaranteed; generation is prepaid. Pika may run promotional allowances for some operations, in which case the job settles at $0 and the result carries `data.free_generation` with the promo details. Check the balance at [dev.pika.art](https://dev.pika.art) before a production run.
+
+---
+
+### Meshy — 3D Asset Generation
+
+**Tool:** `meshy_3d`
+**Env var:** `MESHY_API_KEY`
+**Skill:** `.agents/skills/3d-asset-generation/SKILL.md`
+**Sign up:** [meshy.ai/settings/api](https://www.meshy.ai/settings/api)
+
+Meshy generates one textured GLB per request for the `3d_asset_generation`
+capability. The tool calls the Meshy API directly; no gateway key is involved.
+
+| Operation | Input | Meshy tasks created |
+|-----------|-------|---------------------|
+| `text_to_3d` | `prompt` (up to 800 characters) | A mesh task, then a texture task when `texture` is true |
+| `image_to_3d` | One `image_url` or local `image_path` | One |
+| `multi_image_to_3d` | Two to four `image_urls` or local `image_paths` of the same object | One |
+
+Meshy bills prepaid credits per task (checked against
+[docs.meshy.ai/en/api/pricing](https://docs.meshy.ai/en/api/pricing) on
+2026-12-02):
+
+| `ai_model` | Mesh only | Mesh with 2K textures |
+|------------|-----------|-----------------------|
+| `latest` / `meshy-7.1` | 20 credits | 30 credits |
+| `meshy-6` | 20 credits | 30 credits |
+| `meshy-6-lite` | 5 credits | 15 credits |
+
+`estimate_cost()` converts credits at $0.02 each, the Pro monthly rate ($20 for
+1,000 credits). Larger plans pay less per credit, so treat the dollar figure as
+an upper estimate; the credit count is in `data.credits`.
+
+Things to know before a paid run:
+
+- Local images are sent to Meshy as base64 data, at most 20 MB each, in
+  `.jpg`, `.jpeg`, `.png`, or `.webp`.
+- The tool never resubmits on its own. A failed or timed-out run reports every
+  Meshy task id it created and the credits they used, so the result can be
+  recovered from the Meshy dashboard instead of being paid for twice.
+- Generation is not seeded; rerunning the same input produces a different mesh.
+- Rigging, animation, retexturing, and remeshing of existing models are not
+  exposed by this tool.
+
+> **Free tier:** None for the API. Creating tasks needs a paid Meshy plan with API credits.
 
 ---
 
@@ -1566,6 +1614,7 @@ These tools require only FFmpeg or Python packages — no GPU, no API key.
 | **fish.audio** | `FISH_AUDIO_API_KEY` | `fish_audio_tts` | Free tier (s2.1-pro-free) + paid |
 | **fal.ai** | `FAL_KEY` | `flux_image`, `recraft_image`, `kling_video`, `veo_video`, `seedance_video`, `gemini_omni_fal`, `minimax_fal_video` | Pay-as-you-go |
 | **Atlas Cloud** | `ATLASCLOUD_API_KEY` | `atlas_image`, `atlas_video` | Pay-as-you-go |
+| **Meshy** | `MESHY_API_KEY` | `meshy_3d` | Prepaid credits (5–30 per asset) |
 | **Kling Official** | `KLING_API_KEY` | `kling_official_video`, `kling_official_image`, `kling_tts`, `kling_avatar`, `kling_lip_sync` | Pay-as-you-go |
 | **Volcengine Ark** | `ARK_API_KEY` | `seedance_ark` | Pay-as-you-go |
 | **MiniMax direct** | `MINIMAX_API_KEY` | `minimax_image`, `minimax_video` | Pay-as-you-go |
