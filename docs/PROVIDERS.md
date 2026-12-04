@@ -560,15 +560,21 @@ so 4k runs of 7 seconds or more will prompt the user.
 Meshy generates one textured GLB per request for the `3d_asset_generation`
 capability. The tool calls the Meshy API directly; no gateway key is involved.
 
-| Operation | Input | Meshy tasks created |
-|-----------|-------|---------------------|
-| `text_to_3d` | `prompt` (up to 800 characters) | A mesh task, then a texture task when `texture` is true |
-| `image_to_3d` | One `image_url` or local `image_path` | One |
-| `multi_image_to_3d` | Two to four `image_urls` or local `image_paths` of the same object | One |
+| Operation | Input | Meshy endpoint (API v2) |
+|-----------|-------|-------------------------|
+| `text_to_3d` | `prompt` (up to 800 characters) | `POST /openapi/v2/text-to-3d` |
+| `image_to_3d` | One `image_url` or local `image_path` | `POST /openapi/v2/image-to-3d` |
+| `multi_image_to_3d` | Two to four `image_urls` or local `image_paths` of the same object | `POST /openapi/v2/multi-image-to-3d` |
+
+Each operation is one Meshy task that makes the mesh and, unless `texture` is
+false, its texture. The tool reads the task on `GET /openapi/v2/tasks/{id}` and
+waits as long as Meshy's `Retry-After` header asks. `texture_model` picks the
+texture model: `meshy-7` (default; PBR maps and `texture_prompt`), `meshy-n1`
+(base color only, from the input images), or `meshy-6-lite` (2K draft).
 
 Meshy bills prepaid credits per task (checked against
-[docs.meshy.ai/en/api/pricing](https://docs.meshy.ai/en/api/pricing) on
-2026-12-02):
+[docs.meshy.ai/api/v2/models](https://docs.meshy.ai/api/v2/models) on
+2026-12-04):
 
 | `ai_model` | Mesh only | Mesh with 2K textures |
 |------------|-----------|-----------------------|
@@ -584,9 +590,13 @@ Things to know before a paid run:
 
 - Local images are sent to Meshy as base64 data, at most 20 MB each, in
   `.jpg`, `.jpeg`, `.png`, or `.webp`.
-- The tool never resubmits on its own. A failed or timed-out run reports every
-  Meshy task id it created and the credits they used, so the result can be
-  recovered from the Meshy dashboard instead of being paid for twice.
+- The tool never resubmits on its own. A failed or timed-out run reports the
+  Meshy task id it created and the credits it used, so the result can be
+  recovered from the Meshy dashboard instead of being paid for twice. While
+  polling, only rate limits, server errors, and network failures are retried;
+  any other error stops the run at once.
+- Meshy keeps the generated files for 3 days; the tool downloads the GLB as soon
+  as the task succeeds.
 - Generation is not seeded; rerunning the same input produces a different mesh.
 - Rigging, animation, retexturing, and remeshing of existing models are not
   exposed by this tool.

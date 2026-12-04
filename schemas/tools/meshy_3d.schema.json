@@ -14,6 +14,7 @@
     "output_path": {"type": "string"},
     "ai_model": {"type": "string", "enum": ["latest", "meshy-7.1", "meshy-6", "meshy-6-lite"]},
     "texture": {"type": "boolean"},
+    "texture_model": {"type": "string", "enum": ["meshy-7", "meshy-n1", "meshy-6-lite"]},
     "enable_pbr": {"type": "boolean"},
     "texture_prompt": {"type": "string", "maxLength": 800},
     "should_remesh": {"type": "boolean"},

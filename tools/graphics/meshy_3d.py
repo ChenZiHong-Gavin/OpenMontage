@@ -1,9 +1,9 @@
-"""Text/image/multi-image-to-3D through the Meshy API.
+"""Text/image/multi-image-to-3D through the Meshy API v2.
 
-Meshy bills in prepaid credits. Text-to-3D is two separately billed tasks
-(a ``preview`` mesh, then a ``refine`` that textures it); image-to-3D and
-multi-image-to-3D are one task each. Every task id this tool creates is written
-to the result and to the error text, so a paid result can always be traced.
+Meshy bills in prepaid credits. Every operation is one billed Meshy task: the
+mesh and, unless ``texture`` is false, its texture in the same task. Tasks are
+read on ``GET /openapi/v2/tasks/{id}``. The task id is written to the result and
+to the error text, so a paid result can always be traced.
 """
 
 from __future__ import annotations
@@ -34,25 +34,31 @@ from tools.base_tool import (
 
 _API_BASE = "https://api.meshy.ai"
 _TEXT_PATH = "/openapi/v2/text-to-3d"
-_IMAGE_PATH = "/openapi/v1/image-to-3d"
-_MULTI_IMAGE_PATH = "/openapi/v1/multi-image-to-3d"
+_IMAGE_PATH = "/openapi/v2/image-to-3d"
+_MULTI_IMAGE_PATH = "/openapi/v2/multi-image-to-3d"
+_TASKS_PATH = "/openapi/v2/tasks"
 _OPERATIONS = ("text_to_3d", "image_to_3d", "multi_image_to_3d")
 _MODELS = ("latest", "meshy-7.1", "meshy-6", "meshy-6-lite")
+# Meshy 7 makes PBR maps and takes a text prompt; Meshy N1 paints base color from
+# reference images only; Meshy 6 Lite is a 2K draft texture. The price is the same.
+_TEXTURE_MODELS = ("meshy-7", "meshy-n1", "meshy-6-lite")
+_DEFAULT_TEXTURE_MODEL = "meshy-7"
 _PROMPT_MAX_CHARS = 800
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _MAX_MESH_BYTES = 1024 * 1024 * 1024
 _IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp"}
 _GLB_MAGIC = b"glTF"
 
-# Credits per task, from https://docs.meshy.ai/en/api/pricing (checked 2026-12-02).
-# Texturing at the default 2K resolution adds 10 credits to the mesh-only price.
+# Credits per task, from https://docs.meshy.ai/api/v2/models (checked 2026-12-04).
+# Texturing at the default 2K resolution adds 10 credits to the mesh-only price,
+# whichever texture model does it.
 _MESH_CREDITS = {"latest": 20, "meshy-7.1": 20, "meshy-6": 20, "meshy-6-lite": 5}
 _TEXTURE_CREDITS = 10
 # Meshy sells credits, not dollars, and the price per credit depends on the plan.
 # US$0.02 is the Pro monthly rate (US$20 for 1,000 credits); larger plans pay less.
 _USD_PER_CREDIT = 0.02
 
-_TRANSIENT_STATUS = {429, 500, 502, 503, 504}
+# Meshy's default wait between polls when it sends no Retry-After header.
 _POLL_INTERVAL_SECONDS = 5
 
 
@@ -90,38 +96,98 @@ def _image_reference(url: Any, path: Any) -> str:
     return f"data:{mime};base64,{base64.b64encode(source.read_bytes()).decode('ascii')}"
 
 
+def _retry_after(response: requests.Response) -> float | None:
+    """Seconds Meshy asks us to wait (``Retry-After``), when it sends a usable value."""
+    headers = getattr(response, "headers", None) or {}
+    try:
+        seconds = float(headers.get("Retry-After"))
+    except (TypeError, ValueError):
+        return None
+    return seconds if seconds >= 0 else None
+
+
+def _is_transient(status_code: int) -> bool:
+    """Only rate limits and server errors are worth another poll."""
+    return status_code == 429 or status_code >= 500
+
+
 def _error_detail(response: requests.Response) -> str:
+    """Describe a rejected request from the v2 error body ``{type, code, message}``."""
     try:
         body = response.json()
     except ValueError:
         body = None
-    message = body.get("message") if isinstance(body, dict) else None
-    return f"HTTP {response.status_code}" + (f": {message}" if message else "")
+    body = body if isinstance(body, dict) else {}
+    code = body.get("code") if isinstance(body.get("code"), str) else ""
+    message = body.get("message") if isinstance(body.get("message"), str) else ""
+    status = response.status_code
+    detail = f"HTTP {status}" + (f" {code}" if code else "") + (f": {message}" if message else "")
+    if status == 401:
+        hint = "check MESHY_API_KEY"
+    elif code == "insufficient_credits":
+        hint = "the account does not have enough credits"
+    elif code == "credit_limit_reached":
+        hint = "a member, workspace, or API key credit limit was reached"
+    elif code == "plan_upgrade_required":
+        hint = "the account's plan does not allow this request"
+    elif status == 402:
+        hint = "the account is out of credits, reached a credit limit, or its plan does not allow API tasks"
+    elif code.startswith("moderation_blocked") and code != "moderation_blocked_ip_filtering":
+        hint = "content moderation blocked the prompt or an image; change the input"
+    elif code == "moderation_blocked_ip_filtering":
+        hint = "the organization's IP filtering blocked the input"
+    elif code == "ip_not_authorized":
+        hint = "the request came from an address outside the API key's IP allowlist"
+    elif code == "pending_task_limit_reached":
+        hint = "too many Meshy tasks are queued or running; wait for one to finish"
+    elif code == "concurrent_task_limit_reached":
+        hint = "the limit for tasks running without credits was reached; wait for one to finish or add credits"
+    elif status == 429:
+        wait = _retry_after(response)
+        hint = f"rate limit reached; wait {wait:g} seconds" if wait is not None else "rate limit reached; wait and retry"
+    else:
+        hint = ""
+    return detail + (f"; {hint}" if hint else "")
 
 
-def _create_task(path: str, payload: dict[str, Any], headers: dict[str, str]) -> str:
+def _create_task(path: str, payload: dict[str, Any], headers: dict[str, str]) -> tuple[str, float | None]:
+    """Create one task; return its id and how long Meshy asks to wait before the first read."""
     response = requests.post(f"{_API_BASE}{path}", headers=headers, json=payload, timeout=60)
     if response.status_code >= 400:
         raise _MeshyError(f"Meshy rejected the request ({_error_detail(response)})")
     try:
-        task_id = response.json().get("result")
-    except (ValueError, AttributeError):
-        task_id = None
+        body = response.json()
+    except ValueError:
+        body = None
+    task_id = None
+    if isinstance(body, dict):
+        # Every v2 create returns the task object; Text to 3D also repeats the id as `result`.
+        task_id = body.get("id") or body.get("result")
     if not isinstance(task_id, str) or not task_id:
         raise _MeshyError("Meshy accepted the request but returned no task id")
-    return task_id
+    return task_id, _retry_after(response)
 
 
-def _wait_for_task(path: str, task_id: str, headers: dict[str, str], deadline: float) -> dict[str, Any]:
-    """Poll one task until it succeeds. Rate limits and server errors are retried."""
-    while time.monotonic() < deadline:
+def _wait_for_task(task_id: str, headers: dict[str, str], deadline: float, first_wait: float | None) -> dict[str, Any]:
+    """Read one task on the Tasks route until it ends.
+
+    Only rate limits, server errors, and network failures are retried; any other
+    error stops at once. Meshy's ``Retry-After`` sets the wait between reads.
+    """
+    wait = _POLL_INTERVAL_SECONDS if first_wait is None else first_wait
+    while True:
+        time.sleep(max(0.0, min(wait, deadline - time.monotonic())))
+        if time.monotonic() >= deadline:
+            break
+        wait = _POLL_INTERVAL_SECONDS
         try:
-            response = requests.get(f"{_API_BASE}{path}/{task_id}", headers=headers, timeout=30)
+            response = requests.get(f"{_API_BASE}{_TASKS_PATH}/{task_id}", headers=headers, timeout=30)
         except requests.RequestException:
-            time.sleep(_POLL_INTERVAL_SECONDS)
             continue
-        if response.status_code in _TRANSIENT_STATUS:
-            time.sleep(_POLL_INTERVAL_SECONDS)
+        retry_after = _retry_after(response)
+        if retry_after is not None:
+            wait = retry_after
+        if _is_transient(response.status_code):
             continue
         if response.status_code >= 400:
             raise _MeshyError(f"Meshy task {task_id} could not be read ({_error_detail(response)})")
@@ -130,16 +196,26 @@ def _wait_for_task(path: str, task_id: str, headers: dict[str, str], deadline: f
         except ValueError:
             task = None
         if not isinstance(task, dict):
-            time.sleep(_POLL_INTERVAL_SECONDS)
-            continue
+            raise _MeshyError(f"Meshy task {task_id} could not be read (the response was not a task object)")
         status = str(task.get("status", "")).upper()
         if status == "SUCCEEDED":
             return task
         if status in {"FAILED", "CANCELED"}:
             error = task.get("task_error")
-            reason = error.get("message") if isinstance(error, dict) else None
-            raise _MeshyError(f"Meshy task {task_id} {status.lower()}" + (f": {reason}" if reason else ""))
-        time.sleep(_POLL_INTERVAL_SECONDS)
+            error = error if isinstance(error, dict) else {}
+            reason = error.get("message")
+            kind = error.get("type")
+            retry = (
+                "; this is a temporary failure on Meshy's side, so a new task may succeed"
+                if kind in {"timeout", "service_unavailable", "server_error"}
+                else ""
+            )
+            raise _MeshyError(
+                f"Meshy task {task_id} {status.lower()}"
+                + (f" ({kind})" if kind else "")
+                + (f": {reason}" if reason else "")
+                + retry
+            )
     raise _MeshyError(
         f"Meshy task {task_id} did not finish before the poll timeout. It may still complete; "
         "check it in the Meshy dashboard before creating another task"
@@ -147,7 +223,8 @@ def _wait_for_task(path: str, task_id: str, headers: dict[str, str], deadline: f
 
 
 def _glb_url(task: dict[str, Any], task_id: str) -> str:
-    urls = task.get("model_urls")
+    output = task.get("output")
+    urls = output.get("model_urls") if isinstance(output, dict) else None
     url = urls.get("glb") if isinstance(urls, dict) else None
     if not isinstance(url, str) or urlparse(url).scheme != "https":
         raise _MeshyError(f"Meshy task {task_id} succeeded without a GLB download URL")
@@ -226,6 +303,7 @@ class Meshy3D(BaseTool):
             "output_path": {"type": "string"},
             "ai_model": {"type": "string", "enum": list(_MODELS), "default": "latest"},
             "texture": {"type": "boolean", "default": True},
+            "texture_model": {"type": "string", "enum": list(_TEXTURE_MODELS), "default": _DEFAULT_TEXTURE_MODEL},
             "enable_pbr": {"type": "boolean", "default": True},
             "texture_prompt": {"type": "string", "maxLength": _PROMPT_MAX_CHARS},
             "should_remesh": {"type": "boolean"},
@@ -241,7 +319,7 @@ class Meshy3D(BaseTool):
     retry_policy = RetryPolicy(max_retries=0, retryable_errors=[])
     idempotency_key_fields = [
         "operation", "prompt", "image_url", "image_path", "image_urls", "image_paths",
-        "ai_model", "texture", "enable_pbr", "texture_prompt", "should_remesh", "topology",
+        "ai_model", "texture", "texture_model", "enable_pbr", "texture_prompt", "should_remesh", "topology",
         "target_polycount",
     ]
     side_effects = [
@@ -311,6 +389,21 @@ class Meshy3D(BaseTool):
                     return "multi_image_to_3d needs two to four images of the same object"
 
         texture = bool(inputs.get("texture", True))
+        texture_model = inputs.get("texture_model")
+        if texture_model is not None:
+            if texture_model not in _TEXTURE_MODELS:
+                return f"Unknown texture_model {texture_model!r}; use one of {', '.join(_TEXTURE_MODELS)}"
+            if not texture:
+                return "texture_model needs texture: true"
+        if texture_model == "meshy-n1":
+            if inputs.get("enable_pbr") is True:
+                return "meshy-n1 paints base color only; it cannot make PBR maps (set enable_pbr: false)"
+            if inputs.get("texture_prompt"):
+                return "meshy-n1 takes no texture_prompt; use meshy-7 to steer the texture with text"
+            if inputs.get("topology") == "quad":
+                return "meshy-n1 does not support quad topology"
+            if operation == "text_to_3d" and ai_model in {"meshy-6", "meshy-6-lite"}:
+                return f"meshy-n1 needs a reference image, which {ai_model} does not make from a prompt; use meshy-7 or meshy-6-lite"
         texture_prompt = inputs.get("texture_prompt")
         if texture_prompt:
             if not texture:
@@ -351,7 +444,9 @@ class Meshy3D(BaseTool):
 
         operation = str(inputs["operation"])
         texture = bool(inputs.get("texture", True))
-        enable_pbr = texture and bool(inputs.get("enable_pbr", True))
+        texture_model = str(inputs.get("texture_model") or _DEFAULT_TEXTURE_MODEL)
+        # Meshy N1 makes no PBR maps, so PBR is on by default only for the other texture models.
+        enable_pbr = texture and bool(inputs.get("enable_pbr", texture_model != "meshy-n1"))
         output = Path(str(inputs["output_path"])).expanduser().resolve()
         if output.suffix.lower() != ".glb":
             output = output.with_suffix(".glb")
@@ -363,46 +458,30 @@ class Meshy3D(BaseTool):
 
         try:
             mesh_options = self._mesh_options(inputs)
+            payload: dict[str, Any] = {**mesh_options, "should_texture": texture}
+            if texture:
+                payload["texture_model"] = texture_model
+                payload["enable_pbr"] = enable_pbr
+                if inputs.get("texture_prompt"):
+                    payload["texture_prompt"] = inputs["texture_prompt"]
             if operation == "text_to_3d":
-                preview_payload = {"mode": "preview", "prompt": inputs["prompt"], **mesh_options}
-                task_ids["preview"] = _create_task(_TEXT_PATH, preview_payload, headers)
-                credits_spent += _credits(operation, mesh_options["ai_model"], False)
-                task = _wait_for_task(_TEXT_PATH, task_ids["preview"], headers, deadline)
-                final_id = task_ids["preview"]
-                if texture:
-                    refine_payload: dict[str, Any] = {
-                        "mode": "refine",
-                        "preview_task_id": task_ids["preview"],
-                        "enable_pbr": enable_pbr,
-                        "target_formats": ["glb"],
-                    }
-                    if inputs.get("texture_prompt"):
-                        refine_payload["texture_prompt"] = inputs["texture_prompt"]
-                    task_ids["refine"] = _create_task(_TEXT_PATH, refine_payload, headers)
-                    credits_spent += _TEXTURE_CREDITS
-                    task = _wait_for_task(_TEXT_PATH, task_ids["refine"], headers, deadline)
-                    final_id = task_ids["refine"]
+                path = _TEXT_PATH
+                payload["prompt"] = inputs["prompt"]
+            elif operation == "image_to_3d":
+                path = _IMAGE_PATH
+                payload["image_url"] = _image_reference(inputs.get("image_url"), inputs.get("image_path"))
             else:
-                payload: dict[str, Any] = {**mesh_options, "should_texture": texture}
-                if texture:
-                    payload["enable_pbr"] = enable_pbr
-                    if inputs.get("texture_prompt"):
-                        payload["texture_prompt"] = inputs["texture_prompt"]
-                if operation == "image_to_3d":
-                    path = _IMAGE_PATH
-                    payload["image_url"] = _image_reference(inputs.get("image_url"), inputs.get("image_path"))
-                else:
-                    path = _MULTI_IMAGE_PATH
-                    urls = inputs.get("image_urls") or []
-                    paths = inputs.get("image_paths") or []
-                    payload["image_urls"] = (
-                        [_image_reference(url, None) for url in urls]
-                        or [_image_reference(None, item) for item in paths]
-                    )
-                task_ids["generate"] = _create_task(path, payload, headers)
-                credits_spent += _credits(operation, mesh_options["ai_model"], texture)
-                task = _wait_for_task(path, task_ids["generate"], headers, deadline)
-                final_id = task_ids["generate"]
+                path = _MULTI_IMAGE_PATH
+                urls = inputs.get("image_urls") or []
+                paths = inputs.get("image_paths") or []
+                payload["image_urls"] = (
+                    [_image_reference(url, None) for url in urls]
+                    or [_image_reference(None, item) for item in paths]
+                )
+            task_ids["generate"], first_wait = _create_task(path, payload, headers)
+            credits_spent += _credits(operation, mesh_options["ai_model"], texture)
+            task = _wait_for_task(task_ids["generate"], headers, deadline, first_wait)
+            final_id = task_ids["generate"]
 
             output.parent.mkdir(parents=True, exist_ok=True)
             _download_glb(_glb_url(task, final_id), output)
@@ -415,9 +494,14 @@ class Meshy3D(BaseTool):
                 "task_ids": task_ids,
                 "prompt": inputs.get("prompt"),
                 "texture_prompt": inputs.get("texture_prompt"),
-                "parameters": {**mesh_options, "texture": texture, "enable_pbr": enable_pbr},
+                "parameters": {
+                    **mesh_options,
+                    "texture": texture,
+                    "texture_model": texture_model if texture else None,
+                    "enable_pbr": enable_pbr,
+                },
                 "credits": credits_spent,
-                "source_url": "https://docs.meshy.ai/en/api/" + operation.replace("_", "-"),
+                "source_url": "https://docs.meshy.ai/api/v2/" + operation.replace("_", "-"),
                 "output": str(output),
             }, indent=2), encoding="utf-8")
         except Exception as exc:

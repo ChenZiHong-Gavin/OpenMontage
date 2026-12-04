@@ -34,17 +34,20 @@ a batch. As of 2026-08-13:
   textures; detailed geometry adds $0.22; quad mesh adds $0.055.
 - fal Hunyuan 3D v3.1 Rapid: $0.225 per generation; PBR adds $0.15.
 - fal SAM 3D Objects: $0.02 per reconstruction.
-- Meshy (checked 2026-12-02; billed in prepaid credits, quoted here at $0.02
+- Meshy (checked 2026-12-04; billed in prepaid credits, quoted here at $0.02
   per credit): `latest`/`meshy-7.1` and `meshy-6` cost 20 credits ($0.40)
   untextured and 30 ($0.60) textured; `meshy-6-lite` costs 5 ($0.10) and 15
-  ($0.30). PBR maps do not change the price.
+  ($0.30). The texture model and PBR maps do not change the price.
 
 Pricing changes. Confirm the provider page before quoting or running a batch.
 
 ### Meshy specifics
 
-- `text_to_3d` creates two billed Meshy tasks: a mesh task, then a texture task.
-  Pass `texture: false` to stop after the mesh and pay for the mesh only.
+- Every operation is one billed Meshy task that makes the mesh and its texture.
+  Pass `texture: false` to get the mesh only and pay for the mesh only.
+- `texture_model` picks the texture: `meshy-7` (default; PBR maps, follows
+  `texture_prompt`), `meshy-n1` (base color only, from the input images; no
+  `texture_prompt`, no PBR), or `meshy-6-lite` (2K draft texture).
 - `image_to_3d` takes exactly one image; `multi_image_to_3d` takes two to four
   views of the same object, front view first. Neither takes `prompt`; use
   `texture_prompt` to steer the texture.
